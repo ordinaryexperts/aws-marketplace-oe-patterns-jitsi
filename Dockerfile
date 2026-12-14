@@ -1,4 +1,4 @@
-FROM ordinaryexperts/aws-marketplace-patterns-devenv:2.8.6
+FROM ordinaryexperts/aws-marketplace-patterns-devenv:2.8.7
 # For local testing, build from local devenv
 # FROM aws-marketplace-patterns-devenv
 

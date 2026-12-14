@@ -48,3 +48,16 @@ def test_udp_target_groups_health_check_on_tcp_80():
         props = tg["Properties"]
         assert props.get("HealthCheckProtocol") == "TCP", logical_id
         assert props.get("HealthCheckPort") == "80", logical_id
+
+
+def test_nlb_https_target_group_health_checks_over_https():
+    # The NLB forwards TCP 443 to the ALB's TLS listener; a plain-HTTP health
+    # check against port 443 can never pass, leaving the target permanently
+    # unhealthy (traffic only flowed because the NLB fails open).
+    t = synth()
+    t.has_resource_properties("AWS::ElasticLoadBalancingV2::TargetGroup", Match.object_like({
+        "Port": 443,
+        "Protocol": "TCP",
+        "TargetType": "alb",
+        "HealthCheckProtocol": "HTTPS",
+    }))
