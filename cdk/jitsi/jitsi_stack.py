@@ -33,7 +33,7 @@ else:
         template_version = "CICD"
 
 AMI_ID="ami-098a9fa36315e1911" # ordinary-experts-patterns-jitsi-4.3.0-20260918-1202 (dev AMI for taskcat)
-NEXT_RELEASE_PREFIX="v430"
+NEXT_RELEASE_PREFIX="v440"
 
 class JitsiStack(Stack):
 

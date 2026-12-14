@@ -1,3 +1,14 @@
+# Unreleased
+
+* Upgrading to Jitsi version stable-11509-2 (from stable-11248)
+  * Jibri's Chrome distrusts the compromised eMudhra intermediate CA keys (stable-11248-1)
+  * Upstream adds a read-only `${CONFIG}/<service>/custom-ca` mount to every service for operator CA certificates; `user_data.sh` now creates those directories on the S3 config mount so containers start cleanly
+  * The `VIDEOQUALITY_*_SCALABILITY_MODE_ENABLED` variables were removed upstream (this pattern doesn't set them; remove them from a custom `.env` parameter if you set them yourself)
+  * The web container disables HTTP/2 and moves to Node 26 (stable-11509-2)
+* Upgrade oe-patterns-cdk-common 4.5.2 -> 4.7.0 (no change to this stack's resources; this pattern has no Aurora database)
+* devenv 2.8.6 -> 2.8.7
+* Bump versioned AMI parameter to `AsgAmiIdv440`
+
 # 4.3.0
 
 * Upgrading to Jitsi version stable-11248

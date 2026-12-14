@@ -46,6 +46,10 @@ echo 's3fs#${AssetsBucket} /s3 fuse _netdev,allow_other,nonempty,iam_role=${IamR
 rm -rf /s3 && mkdir /s3
 mount -a
 mkdir -p /s3/jitsi-meet-cfg/{web,prosody/config,prosody/prosody-plugins-custom,jicofo,jvb,jigasi,jibri,transcriber,storage/{web,prosody,jibri,transcripts},tmp/web-load-test}
+# stable-11509+ bind-mounts ${!CONFIG}/<service>/custom-ca read-only into
+# every service for operator-supplied CA certs; create them up front rather
+# than relying on docker to mkdir on the s3fs mount
+mkdir -p /s3/jitsi-meet-cfg/{web,prosody,jicofo,jvb,jigasi,jibri,transcriber}/custom-ca
 # containers run rootless as uid 1000 (stable-11146+) and must own the
 # config/storage tree, including files left behind by earlier versions
 chown -R 1000:1000 /s3/jitsi-meet-cfg
