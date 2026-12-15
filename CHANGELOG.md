@@ -1,5 +1,7 @@
 # Unreleased
 
+# 4.4.0
+
 * Upgrading to Jitsi version stable-11509-2 (from stable-11248)
   * Jibri's Chrome distrusts the compromised eMudhra intermediate CA keys (stable-11248-1)
   * Upstream adds a read-only `${CONFIG}/<service>/custom-ca` mount to every service for operator CA certificates; `user_data.sh` now creates those directories on the S3 config mount so containers start cleanly
