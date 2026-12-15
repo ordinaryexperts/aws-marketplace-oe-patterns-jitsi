@@ -114,8 +114,8 @@ EOF
 # Jitsi configuration
 #
 
-# https://github.com/jitsi/docker-jitsi-meet/releases/tag/stable-11248 # 9/14/2026
-JITSI_VERSION=stable-11248
+# https://github.com/jitsi/docker-jitsi-meet/releases/tag/stable-11509-2 # 12/3/2026
+JITSI_VERSION=stable-11509-2
 
 cd /root
 echo $JITSI_VERSION >> /root/jitsi-image-version

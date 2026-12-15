@@ -32,8 +32,8 @@ else:
     except:
         template_version = "CICD"
 
-AMI_ID="ami-087f75555888b69f0" # ordinary-experts-patterns-jitsi-4.3.0-20260918-0613 (prod AMI for Marketplace submission)
-NEXT_RELEASE_PREFIX="v430"
+AMI_ID="ami-0fe0b4092e79affbd" # ordinary-experts-patterns-jitsi-4.4.0-20261214-1025
+NEXT_RELEASE_PREFIX="v440"
 
 class JitsiStack(Stack):
 
@@ -296,6 +296,9 @@ class JitsiStack(Stack):
         nlb_https_target_group = aws_elasticloadbalancingv2.CfnTargetGroup(
             self,
             "NlbHttpsTargetGroup",
+            # the ALB terminates TLS on 443, so the health check must speak
+            # HTTPS; the default (HTTP on the traffic port) always fails
+            health_check_protocol="HTTPS",
             port=443,
             protocol="TCP",
             target_type="alb",

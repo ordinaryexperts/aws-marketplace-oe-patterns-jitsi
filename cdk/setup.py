@@ -1,7 +1,7 @@
 import setuptools
 
 CDK_VERSION="2.225.0"
-OE_PATTERNS_CDK_COMMON_VERSION="4.5.2"
+OE_PATTERNS_CDK_COMMON_VERSION="4.7.0"
 
 setuptools.setup(
     name="jitsi",
