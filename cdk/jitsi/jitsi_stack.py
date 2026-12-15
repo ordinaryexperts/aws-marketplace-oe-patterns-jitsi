@@ -32,7 +32,7 @@ else:
     except:
         template_version = "CICD"
 
-AMI_ID="ami-0fe0b4092e79affbd" # ordinary-experts-patterns-jitsi-4.4.0-20261214-1025
+AMI_ID="ami-021e8cc14840532a0" # ordinary-experts-patterns-jitsi-4.4.0-20261214-0250 (dev AMI)
 NEXT_RELEASE_PREFIX="v440"
 
 class JitsiStack(Stack):
