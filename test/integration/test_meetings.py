@@ -29,14 +29,17 @@ def _random_room_name() -> str:
     return "OEPatternsTest" + "".join(random.choices(string.ascii_letters, k=10))
 
 
-def _join_url(base_url: str, room: str) -> str:
+def _join_url(base_url: str, room: str, p2p: bool = True) -> str:
     """Build a Jitsi join URL. Modern Jitsi (post-2022) ignores URL-hash
     config overrides for prejoin, so we interact with the prejoin UI instead.
+
+    With p2p=False the two-party P2P shortcut is off, so media must go
+    through the JVB (and therefore the NLB's UDP 10000 listener).
     """
-    hash_params = "&".join([
-        "config.disableDeepLinking=true",
-    ])
-    return f"{base_url}/{room}#{hash_params}"
+    params = ["config.disableDeepLinking=true"]
+    if not p2p:
+        params.append("config.p2p.enabled=false")
+    return f"{base_url}/{room}#{'&'.join(params)}"
 
 
 @contextmanager
@@ -58,7 +61,7 @@ def _chromium_browser():
             browser.close()
 
 
-def _open_participant(browser, base_url: str, room: str, display_name: str, join_wait: int):
+def _open_participant(browser, base_url: str, room: str, display_name: str, join_wait: int, p2p: bool = True):
     """Open a new browser context (= new participant), join the room, wait for WebRTC.
 
     Handles the prejoin page by filling in display name + clicking "Join meeting".
@@ -69,7 +72,7 @@ def _open_participant(browser, base_url: str, room: str, display_name: str, join
         permissions=["camera", "microphone"],
     )
     page = ctx.new_page()
-    url = _join_url(base_url, room)
+    url = _join_url(base_url, room, p2p=p2p)
     page.goto(url, wait_until="domcontentloaded", timeout=60000)
 
     # Prejoin page: fill in display name + click Join
@@ -128,6 +131,81 @@ def _remote_tracks_present(page) -> bool:
         }
         """
     )
+
+
+_JVB_MEDIA_STATS_JS = """
+async () => {
+    const room = window.APP.conference._room;
+    const session = room.jvbJingleSession;
+    if (!session || !session.peerconnection) {
+        return { jvb: false, p2p: !!room.p2pJingleSession };
+    }
+    const report = await session.peerconnection.peerconnection.getStats();
+    const out = { jvb: true, p2p: !!room.p2pJingleSession, inbound: {}, pair: null };
+    const candidates = {};
+    report.forEach(s => {
+        if (s.type === 'inbound-rtp') {
+            out.inbound[s.kind] = (out.inbound[s.kind] || 0) + (s.bytesReceived || 0);
+        }
+        if (s.type === 'remote-candidate') {
+            candidates[s.id] = { port: s.port, protocol: s.protocol };
+        }
+    });
+    // the transport names the selected pair; fall back to the nominated one
+    let selected = null;
+    report.forEach(s => {
+        if (s.type === 'transport' && s.selectedCandidatePairId) {
+            selected = s.selectedCandidatePairId;
+        }
+    });
+    report.forEach(s => {
+        if (s.type === 'candidate-pair'
+                && (selected ? s.id === selected : (s.nominated && s.state === 'succeeded'))) {
+            out.pair = candidates[s.remoteCandidateId] || null;
+        }
+    });
+    return out;
+}
+"""
+
+
+def _jvb_media_stats(page) -> dict:
+    """Bytes received per media kind on the JVB peer connection, plus the
+    remote end (port/protocol) of its selected ICE candidate pair."""
+    return page.evaluate(_JVB_MEDIA_STATS_JS)
+
+
+@pytest.mark.ui
+class TestJvbMedia:
+    """2 participants with P2P off: audio and video must flow through the
+    bridge, over UDP to the NLB's JVB port (10000)."""
+
+    def test_media_flows_through_jvb_over_udp_10000(self, base_url, config):
+        room = _random_room_name()
+        join_wait = config["test"].get("join_wait_seconds", 15)
+
+        with _chromium_browser() as browser:
+            ctx_a, page_a = _open_participant(browser, base_url, room, "Alice", join_wait, p2p=False)
+            try:
+                ctx_b, page_b = _open_participant(browser, base_url, room, "Bob", join_wait, p2p=False)
+                try:
+                    time.sleep(5)
+                    first = {n: _jvb_media_stats(p) for n, p in (("Alice", page_a), ("Bob", page_b))}
+                    time.sleep(10)
+                    second = {n: _jvb_media_stats(p) for n, p in (("Alice", page_a), ("Bob", page_b))}
+                    for name in ("Alice", "Bob"):
+                        before, after = first[name], second[name]
+                        assert after["jvb"], f"{name} has no JVB session: {after}"
+                        assert not after["p2p"], f"{name} is on P2P, the bridge is bypassed"
+                        assert after["pair"] == {"port": 10000, "protocol": "udp"}, \
+                            f"{name}'s media path is {after['pair']}, expected UDP 10000"
+                        for kind in ("audio", "video"):
+                            grew = after["inbound"].get(kind, 0) - before["inbound"].get(kind, 0)
+                            assert grew > 0, f"{name} received no {kind} from the JVB in 10s: {before} -> {after}"
+                finally:
+                    ctx_b.close()
+            finally:
+                ctx_a.close()
 
 
 @pytest.mark.ui

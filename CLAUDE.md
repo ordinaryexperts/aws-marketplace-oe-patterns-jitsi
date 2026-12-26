@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 This is an AWS Marketplace pattern that deploys a production-ready Jitsi Meet instance using CloudFormation/CDK. The project consists of:
 
-1. **Custom AMI** built with Packer (Ubuntu 22.04 with Jitsi Meet pre-installed)
+1. **Custom AMI** built with Packer (Debian 13 "trixie" with Jitsi Meet pre-installed; SSH user `admin`)
 2. **CDK Infrastructure** (Python) that synthesizes to CloudFormation templates
 3. **Product Listing Framework (PLF)** configuration for AWS Marketplace publishing
 
@@ -48,7 +48,7 @@ First, download the common make targets:
 make update-common
 ```
 
-This downloads `common.mk` from the aws-marketplace-utilities repository (version 1.6.0), which contains most of the make targets used in this project.
+This downloads `common.mk` from the aws-marketplace-utilities repository (version 1.13.0), which contains most of the make targets used in this project.
 
 ### Build and Setup
 - `make build` - Build the devenv Docker image
@@ -152,9 +152,10 @@ The UDP target groups (JVB 10000, Jigasi 20000-20040) cannot be health-checked o
 
 ### AMI Configuration
 
-The AMI is built via Packer (`packer/ami.json`) using `packer/ubuntu_2404_appinstall.sh`. It pre-installs:
-- Jitsi Meet (stable-11031)
-- Docker and Docker Compose
+The AMI is built via Packer (`packer/ami.json`) using `packer/debian_13_appinstall.sh` on the official Debian 13 AMI (owner 136693071363, root device `/dev/xvda`). It pre-installs:
+- Jitsi Meet (docker-jitsi-meet stable-11653), images pulled into the AMI
+- Docker Engine and the Compose plugin from Docker's official Debian apt repo (no Recommends; `apparmor` installed explicitly)
+- s3fs, bind9-dnsutils (`dig`) and python3-boto3 (Debian packages; Debian's python is PEP 668 externally managed)
 - CloudWatch agent
 - AWS Systems Manager agent
 
@@ -242,12 +243,12 @@ Tests run on:
 
 ### Python CDK Dependencies
 Defined in `cdk/setup.py`:
-- `aws-cdk-lib==2.120.0`
+- `aws-cdk-lib==2.225.0`
 - `constructs>=10.0.0,<11.0.0`
-- `oe-patterns-cdk-common@4.1.4` (from GitHub, contains reusable constructs)
+- `oe-patterns-cdk-common@4.9.0` (from GitHub, contains reusable constructs)
 
 ### Docker Base Image
-`ordinaryexperts/aws-marketplace-patterns-devenv:2.5.3` - contains CDK, Python, AWS CLI, taskcat, and other tools.
+`ordinaryexperts/aws-marketplace-patterns-devenv:2.8.7` - contains CDK, Python, AWS CLI, taskcat, and other tools.
 
 ## Files to Update When Releasing
 

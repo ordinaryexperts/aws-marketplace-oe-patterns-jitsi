@@ -32,8 +32,8 @@ else:
     except:
         template_version = "CICD"
 
-AMI_ID="ami-021e8cc14840532a0" # ordinary-experts-patterns-jitsi-4.4.0-20261214-0250 (dev AMI)
-NEXT_RELEASE_PREFIX="v440"
+AMI_ID="ami-00289e9cc0f0abde9" # ordinary-experts-patterns-jitsi-4.5.0-20261226-0401 (dev AMI)
+NEXT_RELEASE_PREFIX="v450"
 
 class JitsiStack(Stack):
 

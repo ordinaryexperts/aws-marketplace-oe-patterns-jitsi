@@ -20,8 +20,9 @@ See the [Ordinary Experts AWS Marketplace Product Page](https://ordinaryexperts.
 
 ## Technical Details
 
-* Ubuntu 22.04.4 LTS
-* Jitsi version stable-9823
+* Debian 13 (trixie); the SSH user is `admin`
+* Jitsi version stable-11653 (docker-jitsi-meet)
+* Docker Engine from Docker's official Debian apt repository
 
 The AWS stack uses Amazon Elastic Compute Cloud (Amazon EC2), Amazon Network Load Balancer (NLB) and Application Load Balancer (ALB), Amazon Virtual Public Cloud (Amazon VPC), Amazon CloudWatch, Amazon S3, Amazon Secrets Manager, Amazon Systems Manager Parameter Store, and Amazon Route 53.
 

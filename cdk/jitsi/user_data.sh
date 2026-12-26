@@ -64,13 +64,20 @@ ip2=${!ip_array[1]}
 
 /root/check-secrets.py ${AWS::Region} ${SecretArn}
 
+# the instance secret and the generated .env hold credentials: root-only
+# (umask 077 around the writes; chmod also fixes files from an earlier boot)
 mkdir -p /opt/oe/patterns
+chmod 700 /opt/oe/patterns
 SECRET_NAME=$(aws secretsmanager describe-secret --secret-id ${SecretArn} | jq -r .Name)
+OLD_UMASK=$(umask)
+umask 077
 aws ssm get-parameter \
     --name "/aws/reference/secretsmanager/$SECRET_NAME" \
     --with-decryption \
     --query Parameter.Value \
 | jq -r . > /opt/oe/patterns/instance.json
+umask "$OLD_UMASK"
+chmod 600 /opt/oe/patterns/instance.json
 
 JICOFO_AUTH_PASSWORD=$(cat /opt/oe/patterns/instance.json | jq -r .JICOFO_AUTH_PASSWORD)
 JVB_AUTH_PASSWORD=$(cat /opt/oe/patterns/instance.json | jq -r .JVB_AUTH_PASSWORD)
@@ -87,6 +94,7 @@ if [[ "${CustomDotEnvParameterArn}" != "" ]]; then
     CUSTOM_DOT_ENV_CONFIG_VALUE=$(aws ssm get-parameter --name "${CustomDotEnvParameterArn}" --with-decryption --output text --query Parameter.Value)
     CUSTOM_DOT_ENV_CONFIG=$(printf "%s\n\n%s" "$CUSTOM_DOT_ENV_CONFIG_TITLE" "$CUSTOM_DOT_ENV_CONFIG_VALUE")
 fi
+umask 077
 cat <<EOF > /root/jitsi-docker-jitsi-meet/.env
 CONFIG=/s3/jitsi-meet-cfg
 HTTP_PORT=80
@@ -108,13 +116,39 @@ JIBRI_XMPP_PASSWORD=$JIBRI_XMPP_PASSWORD
 
 $CUSTOM_DOT_ENV_CONFIG
 EOF
+umask "$OLD_UMASK"
+chmod 600 /root/jitsi-docker-jitsi-meet/.env
+
+# Upstream Jibri logs org.jitsi.* at FINE. At that level its config loader
+# (logger org.jitsi.jibri.config) prints the resolved XMPP login config,
+# JIBRI_RECORDER_PASSWORD and JIBRI_XMPP_PASSWORD included, to the container
+# log, which the awslogs driver ships to CloudWatch. The container rebuilds
+# its logging.properties from /defaults on every start, so mount upstream's
+# own file from the image plus a cap on that one logger over /defaults.
+systemctl start docker
+mkdir -p /root/jitsi-docker-jitsi-meet/oe
+docker run --rm --entrypoint cat ghcr.io/jitsi/jibri:$JITSI_IMAGE_VERSION /defaults/logging.properties \
+    > /root/jitsi-docker-jitsi-meet/oe/jibri-logging.properties \
+    || error_exit
+grep -q '^handlers' /root/jitsi-docker-jitsi-meet/oe/jibri-logging.properties || error_exit
+cat <<EOF >> /root/jitsi-docker-jitsi-meet/oe/jibri-logging.properties
+
+# OE patterns: keep the config loader from logging resolved values (XMPP passwords)
+org.jitsi.jibri.config.level = INFO
+EOF
+cat <<EOF > /root/jitsi-docker-jitsi-meet/jibri.oe.yml
+services:
+    jibri:
+        volumes:
+            - ./oe/jibri-logging.properties:/defaults/logging.properties:ro
+EOF
 
 cat <<EOF > /root/start.sh
 #!/usr/bin/env bash
 cd /root/jitsi-docker-jitsi-meet
 DOCKER_FILES="-f docker-compose.yml"
 if grep -q '^ENABLE_RECORDING=1' .env; then
-  DOCKER_FILES="\$DOCKER_FILES -f jibri.yml"
+  DOCKER_FILES="\$DOCKER_FILES -f jibri.yml -f jibri.oe.yml"
 fi
 if grep -q '^ENABLE_TRANSCRIPTIONS=1' .env; then
   DOCKER_FILES="\$DOCKER_FILES -f transcriber.yml"

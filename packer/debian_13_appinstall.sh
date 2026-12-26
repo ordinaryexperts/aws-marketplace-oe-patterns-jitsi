@@ -1,12 +1,19 @@
-SCRIPT_VERSION=1.9.1
-SCRIPT_PREINSTALL=ubuntu_2204_2404_preinstall.sh
-SCRIPT_POSTINSTALL=ubuntu_2204_2404_postinstall.sh
+#!/bin/bash -eux
+# Packer's execute_command invokes this as `bash <path>`, which makes the
+# shebang's flags a no-op. Re-enable errexit/nounset/xtrace explicitly so
+# provisioning failures abort the build instead of silently shipping a
+# broken AMI.
+set -eux
+
+# aws-marketplace-utilities release with the shared pre/postinstall scripts
+SCRIPT_VERSION=1.13.0
+SCRIPT_PREINSTALL=debian_13_preinstall.sh
+SCRIPT_POSTINSTALL=debian_13_postinstall.sh
 
 # preinstall steps
-apt-get update && apt-get -y install curl
-curl -O "https://raw.githubusercontent.com/ordinaryexperts/aws-marketplace-utilities/$SCRIPT_VERSION/packer_provisioning_scripts/$SCRIPT_PREINSTALL"
-chmod +x $SCRIPT_PREINSTALL
-./$SCRIPT_PREINSTALL
+curl -fO "https://raw.githubusercontent.com/ordinaryexperts/aws-marketplace-utilities/$SCRIPT_VERSION/packer_provisioning_scripts/$SCRIPT_PREINSTALL"
+chmod +x "$SCRIPT_PREINSTALL"
+./"$SCRIPT_PREINSTALL"
 rm $SCRIPT_PREINSTALL
 
 #
@@ -114,27 +121,51 @@ EOF
 # Jitsi configuration
 #
 
-# https://github.com/jitsi/docker-jitsi-meet/releases/tag/stable-11509-2 # 12/3/2026
-JITSI_VERSION=stable-11509-2
+# https://github.com/jitsi/docker-jitsi-meet/releases/tag/stable-11653 # 12/21/2026
+JITSI_VERSION=stable-11653
 
 cd /root
-echo $JITSI_VERSION >> /root/jitsi-image-version
+echo $JITSI_VERSION > /root/jitsi-image-version
 
-# s3fs
-apt-get update && apt-get -y install s3fs
+export DEBIAN_FRONTEND=noninteractive
+# s3fs mounts the assets bucket for the Jitsi config tree; dig (bind9-dnsutils)
+# looks up the NLB's IPs for JVB_ADVERTISE_IPS at boot; boto3 for check-secrets.py
+apt-get -y install s3fs bind9-dnsutils python3-boto3
 
-# install Docker
-curl https://get.docker.com -o install-docker.sh
-sh install-docker.sh
+# Docker Engine from Docker's official Debian apt repository
+# https://docs.docker.com/engine/install/debian/#install-using-the-repository
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
+chmod a+r /etc/apt/keyrings/docker.asc
+cat <<DOCKER_SOURCES > /etc/apt/sources.list.d/docker.sources
+Types: deb
+URIs: https://download.docker.com/linux/debian
+Suites: $(. /etc/os-release && echo "$VERSION_CODENAME")
+Components: stable
+Architectures: $(dpkg --print-architecture)
+Signed-By: /etc/apt/keyrings/docker.asc
+DOCKER_SOURCES
+apt-get update
+# No Recommends: they pull in docker-ce-rootless-extras (unused here) and enlarge
+# the AMI's vulnerability-scan surface. apparmor is installed explicitly because
+# Debian's kernel enables AppArmor and dockerd needs apparmor_parser to load its
+# docker-default profile.
+apt-get -y install --no-install-recommends apparmor docker-ce docker-ce-cli containerd.io docker-compose-plugin
+if [ ! "${IN_DOCKER:-}" = true ]; then
+    systemctl enable --now docker
+fi
+docker compose version
 
-wget $(curl -s https://api.github.com/repos/jitsi/docker-jitsi-meet/releases/tags/$JITSI_VERSION | grep 'zip' | cut -d\" -f4)
-unzip $JITSI_VERSION
-mv jitsi-docker-jitsi-meet-* jitsi-docker-jitsi-meet
+curl -fsSL -o /root/jitsi.zip "https://github.com/jitsi/docker-jitsi-meet/archive/refs/tags/$JITSI_VERSION.zip"
+unzip -q /root/jitsi.zip
+rm /root/jitsi.zip
+mv "docker-jitsi-meet-$JITSI_VERSION" jitsi-docker-jitsi-meet
 cd jitsi-docker-jitsi-meet
-docker compose -f docker-compose.yml -f jibri.yml -f etherpad.yml -f jigasi.yml pull
+if [ ! "${IN_DOCKER:-}" = true ]; then
+    docker compose -f docker-compose.yml -f jibri.yml -f etherpad.yml -f jigasi.yml -f transcriber.yml pull
+fi
 cd /root
 
-pip install --break-system-packages boto3
 cat <<EOF > /root/check-secrets.py
 #!/usr/bin/env python3
 
@@ -186,7 +217,7 @@ chown root:root /root/check-secrets.py
 chmod 744 /root/check-secrets.py
 
 # post install steps
-curl -O "https://raw.githubusercontent.com/ordinaryexperts/aws-marketplace-utilities/$SCRIPT_VERSION/packer_provisioning_scripts/$SCRIPT_POSTINSTALL"
+curl -fO "https://raw.githubusercontent.com/ordinaryexperts/aws-marketplace-utilities/$SCRIPT_VERSION/packer_provisioning_scripts/$SCRIPT_POSTINSTALL"
 chmod +x "$SCRIPT_POSTINSTALL"
 ./"$SCRIPT_POSTINSTALL"
 rm $SCRIPT_POSTINSTALL
