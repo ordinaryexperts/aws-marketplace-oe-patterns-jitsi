@@ -3,7 +3,7 @@
 
 application:
   name: "Jitsi Meet"
-  expected_version: "stable-11248"
+  expected_version: "stable-11653"
 
 aws:
   region: "us-east-1"

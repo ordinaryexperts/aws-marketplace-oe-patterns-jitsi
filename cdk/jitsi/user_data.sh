@@ -54,23 +54,38 @@ mkdir -p /s3/jitsi-meet-cfg/{web,prosody,jicofo,jvb,jigasi,jibri,transcriber}/cu
 # config/storage tree, including files left behind by earlier versions
 chown -R 1000:1000 /s3/jitsi-meet-cfg
 
-# find NLB static IPs
-dns_name="${Hostname}"
-ips=$(dig +short $dns_name)
-# Parse the IPs
-ip_array=($ips)
-ip1=${!ip_array[0]}
-ip2=${!ip_array[1]}
+# JVB must advertise every NLB address: clients try each candidate and the NLB
+# node in this instance's AZ forwards the UDP media (cross-zone is off, so the
+# other nodes drop it). Read them from the NLB's network interfaces, not DNS:
+# the NLB's DNS name only returns AZs with healthy targets, so while the ASG
+# replaces an instance it returns the old instance's AZ alone, and a new
+# instance in another AZ would advertise an address that can't reach it.
+NLB_IPS=$(aws ec2 describe-network-interfaces --region ${AWS::Region} \
+    --filters "Name=description,Values=ELB ${NlbFullName}" \
+    --query 'NetworkInterfaces[].Association.PublicIp' --output text \
+    | tr -s ' \t' '\n' | grep -E '^[0-9]+(\.[0-9]+){3}$' | sort | paste -sd, -)
+if [ -z "$NLB_IPS" ]; then
+    echo "No public addresses found on the NLB's network interfaces"
+    error_exit
+fi
+echo "JVB will advertise the NLB addresses $NLB_IPS"
 
 /root/check-secrets.py ${AWS::Region} ${SecretArn}
 
+# the instance secret and the generated .env hold credentials: root-only
+# (umask 077 around the writes; chmod also fixes files from an earlier boot)
 mkdir -p /opt/oe/patterns
+chmod 700 /opt/oe/patterns
 SECRET_NAME=$(aws secretsmanager describe-secret --secret-id ${SecretArn} | jq -r .Name)
+OLD_UMASK=$(umask)
+umask 077
 aws ssm get-parameter \
     --name "/aws/reference/secretsmanager/$SECRET_NAME" \
     --with-decryption \
     --query Parameter.Value \
 | jq -r . > /opt/oe/patterns/instance.json
+umask "$OLD_UMASK"
+chmod 600 /opt/oe/patterns/instance.json
 
 JICOFO_AUTH_PASSWORD=$(cat /opt/oe/patterns/instance.json | jq -r .JICOFO_AUTH_PASSWORD)
 JVB_AUTH_PASSWORD=$(cat /opt/oe/patterns/instance.json | jq -r .JVB_AUTH_PASSWORD)
@@ -87,13 +102,14 @@ if [[ "${CustomDotEnvParameterArn}" != "" ]]; then
     CUSTOM_DOT_ENV_CONFIG_VALUE=$(aws ssm get-parameter --name "${CustomDotEnvParameterArn}" --with-decryption --output text --query Parameter.Value)
     CUSTOM_DOT_ENV_CONFIG=$(printf "%s\n\n%s" "$CUSTOM_DOT_ENV_CONFIG_TITLE" "$CUSTOM_DOT_ENV_CONFIG_VALUE")
 fi
+umask 077
 cat <<EOF > /root/jitsi-docker-jitsi-meet/.env
 CONFIG=/s3/jitsi-meet-cfg
 HTTP_PORT=80
 HTTPS_PORT=443
 TZ=UTC
 PUBLIC_URL=https://${Hostname}
-JVB_ADVERTISE_IPS=$ip1,$ip2
+JVB_ADVERTISE_IPS=$NLB_IPS
 ENABLE_LETSENCRYPT=0
 JIGASI_PORT_MIN=20000
 JIGASI_PORT_MAX=20040
@@ -108,13 +124,39 @@ JIBRI_XMPP_PASSWORD=$JIBRI_XMPP_PASSWORD
 
 $CUSTOM_DOT_ENV_CONFIG
 EOF
+umask "$OLD_UMASK"
+chmod 600 /root/jitsi-docker-jitsi-meet/.env
+
+# Upstream Jibri logs org.jitsi.* at FINE. At that level its config loader
+# (logger org.jitsi.jibri.config) prints the resolved XMPP login config,
+# JIBRI_RECORDER_PASSWORD and JIBRI_XMPP_PASSWORD included, to the container
+# log, which the awslogs driver ships to CloudWatch. The container rebuilds
+# its logging.properties from /defaults on every start, so mount upstream's
+# own file from the image plus a cap on that one logger over /defaults.
+systemctl start docker
+mkdir -p /root/jitsi-docker-jitsi-meet/oe
+docker run --rm --entrypoint cat ghcr.io/jitsi/jibri:$JITSI_IMAGE_VERSION /defaults/logging.properties \
+    > /root/jitsi-docker-jitsi-meet/oe/jibri-logging.properties \
+    || error_exit
+grep -q '^handlers' /root/jitsi-docker-jitsi-meet/oe/jibri-logging.properties || error_exit
+cat <<EOF >> /root/jitsi-docker-jitsi-meet/oe/jibri-logging.properties
+
+# OE patterns: keep the config loader from logging resolved values (XMPP passwords)
+org.jitsi.jibri.config.level = INFO
+EOF
+cat <<EOF > /root/jitsi-docker-jitsi-meet/jibri.oe.yml
+services:
+    jibri:
+        volumes:
+            - ./oe/jibri-logging.properties:/defaults/logging.properties:ro
+EOF
 
 cat <<EOF > /root/start.sh
 #!/usr/bin/env bash
 cd /root/jitsi-docker-jitsi-meet
 DOCKER_FILES="-f docker-compose.yml"
 if grep -q '^ENABLE_RECORDING=1' .env; then
-  DOCKER_FILES="\$DOCKER_FILES -f jibri.yml"
+  DOCKER_FILES="\$DOCKER_FILES -f jibri.yml -f jibri.oe.yml"
 fi
 if grep -q '^ENABLE_TRANSCRIPTIONS=1' .env; then
   DOCKER_FILES="\$DOCKER_FILES -f transcriber.yml"
