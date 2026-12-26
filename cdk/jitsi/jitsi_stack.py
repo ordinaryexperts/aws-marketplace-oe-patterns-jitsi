@@ -35,7 +35,7 @@ else:
     except:
         template_version = "CICD"
 
-AMI_ID="ami-00289e9cc0f0abde9" # ordinary-experts-patterns-jitsi-4.5.0-20261226-0401 (dev AMI)
+AMI_ID="ami-0b5acadbe2e269ced" # ordinary-experts-patterns-jitsi-4.5.0-20261226-0526
 NEXT_RELEASE_PREFIX="v450"
 
 @jsii.implements(IStableStringProducer)
