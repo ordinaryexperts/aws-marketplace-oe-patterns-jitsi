@@ -128,8 +128,8 @@ cd /root
 echo $JITSI_VERSION > /root/jitsi-image-version
 
 export DEBIAN_FRONTEND=noninteractive
-# s3fs mounts the assets bucket for the Jitsi config tree; dig (bind9-dnsutils)
-# looks up the NLB's IPs for JVB_ADVERTISE_IPS at boot; boto3 for check-secrets.py
+# s3fs mounts the assets bucket for the Jitsi config tree; boto3 for
+# check-secrets.py; dig (bind9-dnsutils) for DNS troubleshooting, as on Ubuntu
 apt-get -y install s3fs bind9-dnsutils python3-boto3
 
 # Docker Engine from Docker's official Debian apt repository
