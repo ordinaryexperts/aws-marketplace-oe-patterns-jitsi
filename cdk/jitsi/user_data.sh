@@ -54,13 +54,21 @@ mkdir -p /s3/jitsi-meet-cfg/{web,prosody,jicofo,jvb,jigasi,jibri,transcriber}/cu
 # config/storage tree, including files left behind by earlier versions
 chown -R 1000:1000 /s3/jitsi-meet-cfg
 
-# find NLB static IPs
-dns_name="${Hostname}"
-ips=$(dig +short $dns_name)
-# Parse the IPs
-ip_array=($ips)
-ip1=${!ip_array[0]}
-ip2=${!ip_array[1]}
+# JVB must advertise every NLB address: clients try each candidate and the NLB
+# node in this instance's AZ forwards the UDP media (cross-zone is off, so the
+# other nodes drop it). Read them from the NLB's network interfaces, not DNS:
+# the NLB's DNS name only returns AZs with healthy targets, so while the ASG
+# replaces an instance it returns the old instance's AZ alone, and a new
+# instance in another AZ would advertise an address that can't reach it.
+NLB_IPS=$(aws ec2 describe-network-interfaces --region ${AWS::Region} \
+    --filters "Name=description,Values=ELB ${NlbFullName}" \
+    --query 'NetworkInterfaces[].Association.PublicIp' --output text \
+    | tr -s ' \t' '\n' | grep -E '^[0-9]+(\.[0-9]+){3}$' | sort | paste -sd, -)
+if [ -z "$NLB_IPS" ]; then
+    echo "No public addresses found on the NLB's network interfaces"
+    error_exit
+fi
+echo "JVB will advertise the NLB addresses $NLB_IPS"
 
 /root/check-secrets.py ${AWS::Region} ${SecretArn}
 
@@ -101,7 +109,7 @@ HTTP_PORT=80
 HTTPS_PORT=443
 TZ=UTC
 PUBLIC_URL=https://${Hostname}
-JVB_ADVERTISE_IPS=$ip1,$ip2
+JVB_ADVERTISE_IPS=$NLB_IPS
 ENABLE_LETSENCRYPT=0
 JIGASI_PORT_MIN=20000
 JIGASI_PORT_MAX=20040

@@ -198,7 +198,7 @@ class TestJvbMedia:
                         assert after["jvb"], f"{name} has no JVB session: {after}"
                         assert not after["p2p"], f"{name} is on P2P, the bridge is bypassed"
                         assert after["pair"] == {"port": 10000, "protocol": "udp"}, \
-                            f"{name}'s media path is {after['pair']}, expected UDP 10000"
+                            f"{name}'s media path is {after['pair']}, expected UDP 10000: {after}"
                         for kind in ("audio", "video"):
                             grew = after["inbound"].get(kind, 0) - before["inbound"].get(kind, 0)
                             assert grew > 0, f"{name} received no {kind} from the JVB in 10s: {before} -> {after}"

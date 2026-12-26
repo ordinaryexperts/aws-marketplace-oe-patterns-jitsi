@@ -106,3 +106,33 @@ def test_jibri_runs_with_config_logger_capped_at_info():
     assert "./oe/jibri-logging.properties:/defaults/logging.properties:ro" in ud
     # start.sh adds the override whenever it adds jibri.yml
     assert '-f jibri.yml -f jibri.oe.yml' in ud
+
+
+def test_jvb_advertises_every_nlb_address_not_dns():
+    # The NLB's DNS name only returns the AZs that have healthy targets. While
+    # the ASG replaces the instance (stack update, reprovision, health
+    # replacement) only the old instance's AZ is healthy, so resolving the
+    # name at boot made JVB advertise an NLB node in the wrong AZ: with
+    # cross-zone off that node drops the UDP media (black screen). JVB must
+    # advertise every NLB address, read from the NLB's network interfaces.
+    t = synth()
+    ud = launch_template_user_data(t)
+    assert "dig " not in ud
+    assert "aws ec2 describe-network-interfaces" in ud
+    assert 'Name=description,Values=ELB ${NlbFullName}' in ud
+    assert "JVB_ADVERTISE_IPS=$NLB_IPS" in ud
+    lt = next(iter(t.find_resources("AWS::EC2::LaunchTemplate").values()))
+    sub_vars = lt["Properties"]["LaunchTemplateData"]["UserData"]["Fn::Base64"]["Fn::Sub"][1]
+    assert sub_vars["NlbFullName"] == {"Fn::GetAtt": ["AppNlb", "LoadBalancerFullName"]}
+
+
+def test_instance_role_can_list_nlb_network_interfaces():
+    t = synth()
+    roles = t.find_resources("AWS::IAM::Role")
+    actions = []
+    for role in roles.values():
+        for policy in role["Properties"].get("Policies", []):
+            for stmt in policy["PolicyDocument"]["Statement"]:
+                a = stmt["Action"]
+                actions += a if isinstance(a, list) else [a]
+    assert "ec2:DescribeNetworkInterfaces" in actions

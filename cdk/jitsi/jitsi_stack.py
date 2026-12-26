@@ -10,11 +10,14 @@ from aws_cdk import (
     CfnParameter,
     CfnOutput,
     Fn,
+    IStableStringProducer,
+    Lazy,
     Stack,
     Tags,
     Token
 )
 from constructs import Construct
+import jsii
 
 from oe_patterns_cdk_common.alb import Alb
 from oe_patterns_cdk_common.asg import Asg
@@ -34,6 +37,18 @@ else:
 
 AMI_ID="ami-00289e9cc0f0abde9" # ordinary-experts-patterns-jitsi-4.5.0-20261226-0401 (dev AMI)
 NEXT_RELEASE_PREFIX="v450"
+
+@jsii.implements(IStableStringProducer)
+class _LazyAttr:
+    """Lazy producer for a value that is only created later in the stack."""
+
+    def __init__(self, holder: dict, key: str):
+        self.holder = holder
+        self.key = key
+
+    def produce(self):
+        return self.holder[self.key]
+
 
 class JitsiStack(Stack):
 
@@ -125,12 +140,32 @@ class JitsiStack(Stack):
             policy_name="AllowUpdateBucket"
         )
 
+        # JVB advertises the NLB's addresses, which user data reads from the
+        # NLB's network interfaces (see user_data.sh)
+        asg_describe_nlb_enis_policy = aws_iam.CfnRole.PolicyProperty(
+            policy_document=aws_iam.PolicyDocument(
+                statements=[
+                    aws_iam.PolicyStatement(
+                        effect=aws_iam.Effect.ALLOW,
+                        actions=["ec2:DescribeNetworkInterfaces"],
+                        # Describe* actions cannot be scoped to resources
+                        resources=["*"]
+                    )
+                ]
+            ),
+            policy_name="AllowDescribeNlbNetworkInterfaces"
+        )
+
+        # the NLB is defined after the ASG (it forwards to the ALB, which
+        # needs the ASG), so its name reaches the user data lazily
+        nlb_holder = {}
+
         with open("jitsi/user_data.sh") as f:
             user_data = f.read()
         asg = Asg(
             self,
             "Asg",
-            additional_iam_role_policies=[asg_update_secret_policy, asg_assets_bucket_policy],
+            additional_iam_role_policies=[asg_update_secret_policy, asg_assets_bucket_policy, asg_describe_nlb_enis_policy],
             ami_id=AMI_ID,
             ami_id_param_name_suffix=NEXT_RELEASE_PREFIX,
             default_instance_type="t3.xlarge",
@@ -140,7 +175,8 @@ class JitsiStack(Stack):
             user_data_variables={
                 "Hostname": dns.hostname(),
                 "SecretArn": secret.secret_arn(),
-                "AssetsBucket": assets_bucket.bucket_name()
+                "AssetsBucket": assets_bucket.bucket_name(),
+                "NlbFullName": Lazy.string(producer=_LazyAttr(nlb_holder, "nlb"))
             },
             vpc=vpc
         )
@@ -255,6 +291,7 @@ class JitsiStack(Stack):
             subnets=vpc.public_subnet_ids(),
             type="network"
         )
+        nlb_holder["nlb"] = nlb.attr_load_balancer_full_name
         Tags.of(nlb).add(
             "vpc-igw-attachment",
             Token.as_string(
