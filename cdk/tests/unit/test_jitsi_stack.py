@@ -1,3 +1,5 @@
+import json
+
 import aws_cdk as core
 import aws_cdk.assertions as assertions
 from aws_cdk.assertions import Match
@@ -61,3 +63,76 @@ def test_nlb_https_target_group_health_checks_over_https():
         "TargetType": "alb",
         "HealthCheckProtocol": "HTTPS",
     }))
+
+
+def launch_template_user_data(t):
+    lts = t.find_resources("AWS::EC2::LaunchTemplate")
+    assert len(lts) == 1
+    lt = next(iter(lts.values()))
+    return json.dumps(lt["Properties"]["LaunchTemplateData"]["UserData"])
+
+
+def test_ami_parameter_is_versioned_for_this_release():
+    # a new parameter name per release makes CloudFormation pick up the new
+    # AMI default on stack update instead of reusing the previous value
+    t = synth()
+    params = t.to_json()["Parameters"]
+    assert "AsgAmiIdv450" in params
+    assert not any(p.startswith("AsgAmiIdv") and p != "AsgAmiIdv450" for p in params)
+
+
+def test_user_data_writes_secret_files_root_only():
+    # instance.json and the generated .env hold every Jitsi service password;
+    # they must be written under umask 077 and end up mode 600
+    ud = launch_template_user_data(synth())
+    secret_write = ud.index("> /opt/oe/patterns/instance.json")
+    assert ud.rindex("umask 077", 0, secret_write) > ud.index("chmod 700 /opt/oe/patterns")
+    assert "chmod 600 /opt/oe/patterns/instance.json" in ud
+    env_write = ud.index("cat <<EOF > /root/jitsi-docker-jitsi-meet/.env")
+    assert ud.rindex("umask 077", 0, env_write) > secret_write
+    assert "chmod 600 /root/jitsi-docker-jitsi-meet/.env" in ud
+    assert "set -x" not in ud
+
+
+def test_jibri_runs_with_config_logger_capped_at_info():
+    # Upstream Jibri logs org.jitsi.* at FINE, and at that level its config
+    # loader (logger org.jitsi.jibri.config) prints the resolved XMPP login
+    # config, JIBRI_RECORDER_PASSWORD and JIBRI_XMPP_PASSWORD included, to the
+    # container log, which the awslogs driver ships to CloudWatch. The stack
+    # must run Jibri with upstream's logging.properties plus that cap.
+    ud = launch_template_user_data(synth())
+    assert "--entrypoint cat ghcr.io/jitsi/jibri:$JITSI_IMAGE_VERSION /defaults/logging.properties" in ud
+    assert "org.jitsi.jibri.config.level = INFO" in ud
+    assert "./oe/jibri-logging.properties:/defaults/logging.properties:ro" in ud
+    # start.sh adds the override whenever it adds jibri.yml
+    assert '-f jibri.yml -f jibri.oe.yml' in ud
+
+
+def test_jvb_advertises_every_nlb_address_not_dns():
+    # The NLB's DNS name only returns the AZs that have healthy targets. While
+    # the ASG replaces the instance (stack update, reprovision, health
+    # replacement) only the old instance's AZ is healthy, so resolving the
+    # name at boot made JVB advertise an NLB node in the wrong AZ: with
+    # cross-zone off that node drops the UDP media (black screen). JVB must
+    # advertise every NLB address, read from the NLB's network interfaces.
+    t = synth()
+    ud = launch_template_user_data(t)
+    assert "dig " not in ud
+    assert "aws ec2 describe-network-interfaces" in ud
+    assert 'Name=description,Values=ELB ${NlbFullName}' in ud
+    assert "JVB_ADVERTISE_IPS=$NLB_IPS" in ud
+    lt = next(iter(t.find_resources("AWS::EC2::LaunchTemplate").values()))
+    sub_vars = lt["Properties"]["LaunchTemplateData"]["UserData"]["Fn::Base64"]["Fn::Sub"][1]
+    assert sub_vars["NlbFullName"] == {"Fn::GetAtt": ["AppNlb", "LoadBalancerFullName"]}
+
+
+def test_instance_role_can_list_nlb_network_interfaces():
+    t = synth()
+    roles = t.find_resources("AWS::IAM::Role")
+    actions = []
+    for role in roles.values():
+        for policy in role["Properties"].get("Policies", []):
+            for stmt in policy["PolicyDocument"]["Statement"]:
+                a = stmt["Action"]
+                actions += a if isinstance(a, list) else [a]
+    assert "ec2:DescribeNetworkInterfaces" in actions
