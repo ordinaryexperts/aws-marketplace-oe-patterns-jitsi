@@ -136,3 +136,25 @@ def test_instance_role_can_list_nlb_network_interfaces():
                 a = stmt["Action"]
                 actions += a if isinstance(a, list) else [a]
     assert "ec2:DescribeNetworkInterfaces" in actions
+
+
+def test_stop_uses_the_same_compose_files_as_start():
+    # "docker compose down" with only docker-compose.yml left jibri (and the
+    # other optional services) running; start.sh and stop.sh must share the
+    # compose file list
+    ud = launch_template_user_data(synth())
+    assert "cat <<EOF > /root/compose-files.sh" in ud
+    assert "docker compose \\\\$(/root/compose-files.sh) up -d" in ud
+    assert "docker compose \\\\$(/root/compose-files.sh) down" in ud
+    assert "\\ndocker compose down\\n" not in ud
+
+
+def test_site_hostname_is_not_pointed_at_loopback():
+    # Docker's DNS forwards container lookups to systemd-resolved, which
+    # answers from /etc/hosts. An /etc/hosts entry for the site hostname made
+    # Jibri's Chrome open the meeting URL on its own loopback, so every
+    # recording failed. The boot check resolves the name for its own request.
+    with open("jitsi/user_data.sh") as f:
+        code = [l for l in f.read().splitlines() if not l.lstrip().startswith("#")]
+    assert not any("/etc/hosts" in l for l in code)
+    assert any('--resolve "${Hostname}:443:127.0.0.1"' in l for l in code)

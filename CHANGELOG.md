@@ -1,5 +1,8 @@
 # Unreleased
 
+* Fix: with recording enabled, every recording failed: Jibri's browser couldn't open the meeting ("Failed to join the call", `ERR_CONNECTION_REFUSED`). The boot script added the site's hostname to the instance's `/etc/hosts` as `127.0.0.1` for its own readiness check, and Docker's DNS passes container lookups to the instance's resolver, which answers from `/etc/hosts`, so Jibri opened the meeting on its own loopback. The readiness check now points only its own request at `127.0.0.1`, and Jibri reaches the meeting through the site's public address. Jibri connects from the VPC's NAT gateway address, so if you restrict `AlbIngressCidr`, include your NAT gateway's public IP for recording to work. Updating the stack replaces the instance and applies the fix
+* Fix: `/root/stop.sh` (also the `ExecStop` of `jitsi.service`) ran `docker compose down` with only the base compose file, so it left Jibri, Jigasi, the transcriber and Etherpad running. `start.sh` and `stop.sh` now use the same compose file list, from the new `/root/compose-files.sh`
+
 # 4.5.0
 
 * Base image is now Debian 13 (trixie) instead of Ubuntu 24.04: Debian provides free security updates for its full package set, where Ubuntu LTS puts many fixes behind Ubuntu Pro
