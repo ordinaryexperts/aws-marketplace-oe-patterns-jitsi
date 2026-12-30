@@ -70,9 +70,17 @@ These accounts can only be reached from inside the instance: the load balancers 
 
     These are the default account names. If your custom `.env` parameter sets `JIBRI_XMPP_USER`, `JIBRI_RECORDER_USER`, `XMPP_AUTH_DOMAIN` or `XMPP_HIDDEN_DOMAIN`, use your values instead.
 3. Replace the instance right away: update the stack with the same template and parameters, except for a new value in `AsgReprovisionString` (any string that differs from the current one). The new instance generates the two passwords, writes them to `.env`, and Prosody creates the `jibri` and `recorder` accounts with them on its first start.
-4. Check the result. In the application log group, the new instance's `<instance id>-prosody` stream should show `Jibri user registered successfully` and `Jibri recorder user registered successfully`. If it shows `User exists` for either account instead, that account wasn't deleted in step 2: repeat steps 2 and 3. Then start a test recording.
+4. Check the result. In the application log group, the new instance's `<instance id>-prosody` stream should show `Jibri user registered successfully` and `Jibri recorder user registered successfully`. (`User exists` lines for the other accounts, such as focus and jvb, are normal.) If it shows `Jibri user registration output` or `Jibri recorder user registration output` instead, that account already existed and kept its old password: repeat steps 2 and 3. Then start a test recording. (On 4.5.0 itself every recording fails for an unrelated reason, fixed in the next release (see the CHANGELOG), so on 4.5.0 check the Prosody lines and that Jibri is idle: `docker compose -f docker-compose.yml -f jibri.yml exec jibri curl -s localhost:2222/jibri/api/v1.0/health` shows `"busyStatus":"IDLE"` and `"healthStatus":"HEALTHY"`.)
 
-If the stack update fails and rolls back, the old instance keeps running with the old passwords in its `.env`, and recording stays broken until Prosody recreates the accounts. On that instance, run `docker compose restart prosody` in `/root/jitsi-docker-jitsi-meet` so Prosody recreates them with those old passwords, then start again from step 1.
+If the stack update fails and rolls back, the old instance keeps running with the old passwords in its `.env`, and recording stays broken until Prosody recreates the accounts with those passwords. The replacement instance may already have created the accounts with its new passwords before the rollback, and Prosody's admin shell on the old instance can stop responding (`Unable to connect to server`) until Prosody restarts, because both instances share its data directory in the assets bucket. On the old instance:
+
+```
+sudo -i
+cd /root/jitsi-docker-jitsi-meet
+docker compose restart prosody
+```
+
+Then check the old instance's `<instance id>-prosody` stream as in step 4. If it shows `Jibri user registration output` or `Jibri recorder user registration output` after the restart, run the two `user delete` commands from step 2 and `docker compose restart prosody` again. Once recording works again, start over from step 1.
 
 **Remove the leaked logs.** Once the passwords are rotated, the old values no longer work, but you should still delete the logs that hold them:
 
