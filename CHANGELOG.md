@@ -1,5 +1,7 @@
 # Unreleased
 
+* Boot now fails (signals CloudFormation FAILURE) when the assets bucket can't be mounted on `/s3` with s3fs (retried for up to 2 minutes), when a configured custom `.env`, `custom-config.js` or `custom-interface_config.js` parameter can't be read, and instead of configuring Jitsi with a secret that is missing, empty or `null` (a failed Secrets Manager or Parameter Store fetch, or a failed `check-secrets.py`). Before, the Jitsi config and recordings went to the root volume when s3fs failed, a custom config that couldn't be read was silently dropped, and missing passwords were written as the literal string `null`.
+
 # 4.5.0
 
 * Base image is now Debian 13 (trixie) instead of Ubuntu 24.04: Debian provides free security updates for its full package set, where Ubuntu LTS puts many fixes behind Ubuntu Pro

@@ -1,9 +1,13 @@
 #!/bin/bash
 
-function error_exit
-{
-    cfn-signal --exit-code 1 --stack ${AWS::StackName} --resource Asg --region ${AWS::Region}
-    exit 1
+# fail MSG: signal CloudFormation FAILURE and stop instead of running a broken instance
+fail() { echo "ERROR: $1"; cfn-signal --exit-code 1 --stack ${AWS::StackName} --resource Asg --region ${AWS::Region}; exit 1; }
+# need_keys FILE KEY...: fail unless the JSON in FILE has a value for each KEY (a failed
+# fetch leaves FILE empty, and jq -r turns a missing key into "null")
+need_keys() {
+    local f=$1; shift
+    jq -e '. as $o | all($ARGS.positional[]; (($o[.] // "") | tostring) != "")' "$f" --args "$@" >/dev/null \
+        || fail "$f has no value for one of: $*"
 }
 
 TOKEN=$(curl -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 21600")
@@ -45,6 +49,10 @@ insert_logging_config "transcriber" "/root/jitsi-docker-jitsi-meet/transcriber.y
 echo 's3fs#${AssetsBucket} /s3 fuse _netdev,allow_other,nonempty,iam_role=${IamRole} 0 0' >> /etc/fstab
 rm -rf /s3 && mkdir /s3
 mount -a
+for i in $(seq 12); do mountpoint -q /s3 && break; sleep 10; mount /s3; done
+# the Jitsi config and storage (recordings, transcripts) live in the assets bucket;
+# without the mount they would be on this instance's root volume and lost with it
+mountpoint -q /s3 || fail "the assets bucket is not mounted on /s3 (s3fs)"
 mkdir -p /s3/jitsi-meet-cfg/{web,prosody/config,prosody/prosody-plugins-custom,jicofo,jvb,jigasi,jibri,transcriber,storage/{web,prosody,jibri,transcripts},tmp/web-load-test}
 # stable-11509+ bind-mounts ${!CONFIG}/<service>/custom-ca read-only into
 # every service for operator-supplied CA certs; create them up front rather
@@ -65,12 +73,11 @@ NLB_IPS=$(aws ec2 describe-network-interfaces --region ${AWS::Region} \
     --query 'NetworkInterfaces[].Association.PublicIp' --output text \
     | tr -s ' \t' '\n' | grep -E '^[0-9]+(\.[0-9]+){3}$' | sort | paste -sd, -)
 if [ -z "$NLB_IPS" ]; then
-    echo "No public addresses found on the NLB's network interfaces"
-    error_exit
+    fail "No public addresses found on the NLB's network interfaces"
 fi
 echo "JVB will advertise the NLB addresses $NLB_IPS"
 
-/root/check-secrets.py ${AWS::Region} ${SecretArn}
+/root/check-secrets.py ${AWS::Region} ${SecretArn} || fail "check-secrets.py could not generate the instance secrets"
 
 # the instance secret and the generated .env hold credentials: root-only
 # (umask 077 around the writes; chmod also fixes files from an earlier boot)
@@ -86,6 +93,8 @@ aws ssm get-parameter \
 | jq -r . > /opt/oe/patterns/instance.json
 umask "$OLD_UMASK"
 chmod 600 /opt/oe/patterns/instance.json
+need_keys /opt/oe/patterns/instance.json JICOFO_AUTH_PASSWORD JVB_AUTH_PASSWORD JIGASI_XMPP_PASSWORD \
+    JIBRI_RECORDER_PASSWORD JIBRI_XMPP_PASSWORD JIGASI_TRANSCRIBER_PASSWORD
 
 JICOFO_AUTH_PASSWORD=$(cat /opt/oe/patterns/instance.json | jq -r .JICOFO_AUTH_PASSWORD)
 JVB_AUTH_PASSWORD=$(cat /opt/oe/patterns/instance.json | jq -r .JVB_AUTH_PASSWORD)
@@ -99,7 +108,8 @@ JITSI_IMAGE_VERSION=$(cat /root/jitsi-image-version)
 CUSTOM_DOT_ENV_CONFIG="# no custom config defined"
 if [[ "${CustomDotEnvParameterArn}" != "" ]]; then
     CUSTOM_DOT_ENV_CONFIG_TITLE="# custom config fetched from ${CustomDotEnvParameterArn}"
-    CUSTOM_DOT_ENV_CONFIG_VALUE=$(aws ssm get-parameter --name "${CustomDotEnvParameterArn}" --with-decryption --output text --query Parameter.Value)
+    CUSTOM_DOT_ENV_CONFIG_VALUE=$(aws ssm get-parameter --name "${CustomDotEnvParameterArn}" --with-decryption --output text --query Parameter.Value) \
+        || fail "could not read the custom .env parameter ${CustomDotEnvParameterArn}"
     CUSTOM_DOT_ENV_CONFIG=$(printf "%s\n\n%s" "$CUSTOM_DOT_ENV_CONFIG_TITLE" "$CUSTOM_DOT_ENV_CONFIG_VALUE")
 fi
 umask 077
@@ -137,8 +147,9 @@ systemctl start docker
 mkdir -p /root/jitsi-docker-jitsi-meet/oe
 docker run --rm --entrypoint cat ghcr.io/jitsi/jibri:$JITSI_IMAGE_VERSION /defaults/logging.properties \
     > /root/jitsi-docker-jitsi-meet/oe/jibri-logging.properties \
-    || error_exit
-grep -q '^handlers' /root/jitsi-docker-jitsi-meet/oe/jibri-logging.properties || error_exit
+    || fail "could not read logging.properties from the jibri image"
+grep -q '^handlers' /root/jitsi-docker-jitsi-meet/oe/jibri-logging.properties \
+    || fail "the jibri image's logging.properties has no handlers line"
 cat <<EOF >> /root/jitsi-docker-jitsi-meet/oe/jibri-logging.properties
 
 # OE patterns: keep the config loader from logging resolved values (XMPP passwords)
@@ -202,14 +213,16 @@ EOF
 CUSTOM_CONFIG_JS_CONFIG="// no custom config defined"
 if [[ "${CustomConfigJsParameterArn}" != "" ]]; then
     CUSTOM_CONFIG_JS_CONFIG_TITLE="// custom config fetched from ${CustomConfigJsParameterArn}"
-    CUSTOM_CONFIG_JS_CONFIG_VALUE=$(aws ssm get-parameter --name "${CustomConfigJsParameterArn}" --with-decryption --output text --query Parameter.Value)
+    CUSTOM_CONFIG_JS_CONFIG_VALUE=$(aws ssm get-parameter --name "${CustomConfigJsParameterArn}" --with-decryption --output text --query Parameter.Value) \
+        || fail "could not read the custom-config.js parameter ${CustomConfigJsParameterArn}"
     CUSTOM_CONFIG_JS_CONFIG=$(printf "%s\n\n%s" "$CUSTOM_CONFIG_JS_CONFIG_TITLE" "$CUSTOM_CONFIG_JS_CONFIG_VALUE")
 fi
 # custom-interface_config.js
 CUSTOM_INTERFACE_CONFIG_JS_CONFIG="// no custom config defined"
 if [[ "${CustomInterfaceConfigJsParameterArn}" != "" ]]; then
     CUSTOM_INTERFACE_CONFIG_JS_CONFIG_TITLE="// custom config fetched from ${CustomInterfaceConfigJsParameterArn}"
-    CUSTOM_INTERFACE_CONFIG_JS_CONFIG_VALUE=$(aws ssm get-parameter --name "${CustomInterfaceConfigJsParameterArn}" --with-decryption --output text --query Parameter.Value)
+    CUSTOM_INTERFACE_CONFIG_JS_CONFIG_VALUE=$(aws ssm get-parameter --name "${CustomInterfaceConfigJsParameterArn}" --with-decryption --output text --query Parameter.Value) \
+        || fail "could not read the custom-interface_config.js parameter ${CustomInterfaceConfigJsParameterArn}"
     CUSTOM_INTERFACE_CONFIG_JS_CONFIG=$(printf "%s\n\n%s" "$CUSTOM_INTERFACE_CONFIG_JS_CONFIG_TITLE" "$CUSTOM_INTERFACE_CONFIG_JS_CONFIG_VALUE")
 fi
 echo "$CUSTOM_CONFIG_JS_CONFIG" > /s3/jitsi-meet-cfg/web/custom-config.js
