@@ -1,4 +1,5 @@
 import json
+import re
 
 import aws_cdk as core
 import aws_cdk.assertions as assertions
@@ -77,8 +78,8 @@ def test_ami_parameter_is_versioned_for_this_release():
     # AMI default on stack update instead of reusing the previous value
     t = synth()
     params = t.to_json()["Parameters"]
-    assert "AsgAmiIdv450" in params
-    assert not any(p.startswith("AsgAmiIdv") and p != "AsgAmiIdv450" for p in params)
+    assert "AsgAmiIdv451" in params
+    assert not any(p.startswith("AsgAmiIdv") and p != "AsgAmiIdv451" for p in params)
 
 
 def test_user_data_writes_secret_files_root_only():
@@ -136,3 +137,55 @@ def test_instance_role_can_list_nlb_network_interfaces():
                 a = stmt["Action"]
                 actions += a if isinstance(a, list) else [a]
     assert "ec2:DescribeNetworkInterfaces" in actions
+
+
+def test_stop_uses_the_same_compose_files_as_start():
+    # "docker compose down" with only docker-compose.yml left jibri (and the
+    # other optional services) running; start.sh and stop.sh must share the
+    # compose file list
+    ud = launch_template_user_data(synth())
+    assert "cat <<EOF > /root/compose-files.sh" in ud
+    assert "docker compose \\\\$(/root/compose-files.sh) up -d" in ud
+    assert "docker compose \\\\$(/root/compose-files.sh) down" in ud
+    assert "\\ndocker compose down\\n" not in ud
+
+
+def test_site_hostname_is_not_pointed_at_loopback():
+    # Docker's DNS forwards container lookups to systemd-resolved, which
+    # answers from /etc/hosts. An /etc/hosts entry for the site hostname made
+    # Jibri's Chrome open the meeting URL on its own loopback, so every
+    # recording failed. The boot check resolves the name for its own request.
+    with open("jitsi/user_data.sh") as f:
+        code = [l for l in f.read().splitlines() if not l.lstrip().startswith("#")]
+    assert not any("/etc/hosts" in l for l in code)
+    assert any('--resolve "${Hostname}:443:127.0.0.1"' in l for l in code)
+
+
+def jibri_override_as_written(t):
+    # jibri.oe.yml as the instance writes it: CloudFormation's Fn::Sub turns
+    # ${!X} into ${X} and fills in the variables, then the unquoted bash
+    # heredoc turns \$ into $
+    lt = next(iter(t.find_resources("AWS::EC2::LaunchTemplate").values()))
+    body = lt["Properties"]["LaunchTemplateData"]["UserData"]["Fn::Base64"]["Fn::Sub"][0]
+    start = body.index("cat <<EOF > /root/jitsi-docker-jitsi-meet/jibri.oe.yml\n")
+    start = body.index("\n", start) + 1
+    heredoc = body[start:body.index("\nEOF\n", start)]
+
+    def sub(m):
+        name = m.group(1)
+        return "${" + name[1:] + "}" if name.startswith("!") else "<" + name + ">"
+    return re.sub(r"\$\{([^}]*)\}", sub, heredoc).replace("\\$", "$")
+
+
+def test_jibri_reaches_the_site_on_this_instance():
+    # Jibri's Chrome opens the meeting at PUBLIC_URL. Through the public DNS
+    # name it would leave via the NAT gateway and need AlbIngressCidr to allow
+    # the NAT address; the site hostname resolves to the Docker host instead,
+    # whose HTTPS port is the web container (self-signed certificate)
+    override = jibri_override_as_written(synth())
+    assert '- "<Hostname>:host-gateway"' in override
+    assert "- IGNORE_CERTIFICATE_ERRORS=true" in override
+    # custom CHROMIUM_FLAGS replace upstream's flag list, so the flag is
+    # appended to them (compose interpolation, empty when unset)
+    assert ("- CHROMIUM_FLAGS=${CHROMIUM_FLAGS:+$CHROMIUM_FLAGS,--ignore-certificate-errors}"
+            in override)
