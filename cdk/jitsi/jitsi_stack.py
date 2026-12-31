@@ -35,8 +35,8 @@ else:
     except:
         template_version = "CICD"
 
-AMI_ID="ami-0b5acadbe2e269ced" # ordinary-experts-patterns-jitsi-4.5.0-20261226-0526
-NEXT_RELEASE_PREFIX="v450"
+AMI_ID="ami-0dce62b99985f064a" # ordinary-experts-patterns-jitsi-4.5.1-20261231-0253 (dev AMI)
+NEXT_RELEASE_PREFIX="v451"
 
 @jsii.implements(IStableStringProducer)
 class _LazyAttr:
