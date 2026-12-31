@@ -144,15 +144,32 @@ cat <<EOF >> /root/jitsi-docker-jitsi-meet/oe/jibri-logging.properties
 # OE patterns: keep the config loader from logging resolved values (XMPP passwords)
 org.jitsi.jibri.config.level = INFO
 EOF
+# Jibri's Chrome opens the meeting at PUBLIC_URL. Resolve the site hostname to
+# the Docker host inside the Jibri container so it loads the meeting from the
+# web container's published HTTPS port on this instance, rather than through
+# the NAT gateway and the load balancers (where AlbIngressCidr would have to
+# allow the NAT gateway's address). The web container serves a self-signed
+# certificate, so Chrome ignores certificate errors: upstream's
+# IGNORE_CERTIFICATE_ERRORS, and the same flag appended to CHROMIUM_FLAGS when
+# a custom .env sets them (they replace upstream's flag list).
 cat <<EOF > /root/jitsi-docker-jitsi-meet/jibri.oe.yml
 services:
     jibri:
         volumes:
             - ./oe/jibri-logging.properties:/defaults/logging.properties:ro
+        extra_hosts:
+            - "${Hostname}:host-gateway"
+        environment:
+            - IGNORE_CERTIFICATE_ERRORS=true
+            - CHROMIUM_FLAGS=\${!CHROMIUM_FLAGS:+\$CHROMIUM_FLAGS,--ignore-certificate-errors}
 EOF
 
-cat <<EOF > /root/start.sh
+# start.sh and stop.sh must use the same compose files: "docker compose down"
+# with only docker-compose.yml leaves the optional services (jibri, jigasi,
+# transcriber, etherpad) running, and their network with them
+cat <<EOF > /root/compose-files.sh
 #!/usr/bin/env bash
+# prints the docker compose -f arguments for the services enabled in .env
 cd /root/jitsi-docker-jitsi-meet
 DOCKER_FILES="-f docker-compose.yml"
 if grep -q '^ENABLE_RECORDING=1' .env; then
@@ -167,17 +184,23 @@ fi
 if grep -q '^JIGASI_SIP_URI=' .env; then
   DOCKER_FILES="\$DOCKER_FILES -f jigasi.yml"
 fi
-docker compose \$DOCKER_FILES up -d
+echo "\$DOCKER_FILES"
+EOF
+cat <<EOF > /root/start.sh
+#!/usr/bin/env bash
+cd /root/jitsi-docker-jitsi-meet
+docker compose \$(/root/compose-files.sh) up -d
 EOF
 cat <<EOF > /root/stop.sh
 #!/usr/bin/env bash
 cd /root/jitsi-docker-jitsi-meet
-docker compose down
+docker compose \$(/root/compose-files.sh) down
 EOF
 cat <<EOF > /root/restart.sh
 #!/usr/bin/env bash
 /root/stop.sh && /root/start.sh
 EOF
+chmod 755 /root/compose-files.sh
 chmod 755 /root/start.sh
 chmod 755 /root/stop.sh
 chmod 755 /root/restart.sh
@@ -219,20 +242,19 @@ systemctl enable jitsi.service
 systemctl start jitsi.service
 success=$?
 
-HOST_ENTRY="${Hostname}"
-# this is needed if service isn't publicly available
-if ! grep -q "127.0.0.1.*$HOST_ENTRY" /etc/hosts; then
-    sed -i "/127.0.0.1/s/$/ $HOST_ENTRY/" /etc/hosts
-fi
-
 URL="https://${Hostname}"
 TIMEOUT=15
 MAX_RETRIES=10
 
-# Only attempt wget if the service start was successful
+# Only check the site if the service start was successful. --resolve points
+# just this request at 127.0.0.1. Don't add the hostname to /etc/hosts: Docker's
+# DNS forwards container lookups to the host's resolver, which answers from
+# /etc/hosts, so Jibri's Chrome would open the meeting URL on its own loopback
+# and every recording would fail with ERR_CONNECTION_REFUSED (4.5.0).
 if [ $success -eq 0 ]; then
     for ((i=1; i<=MAX_RETRIES; i++)); do
-        wget --no-check-certificate --timeout=$TIMEOUT --tries=1 --spider "$URL" >/dev/null 2>&1
+        curl --silent --insecure --fail --max-time $TIMEOUT --output /dev/null \
+            --resolve "${Hostname}:443:127.0.0.1" "$URL"
         if [ $? -eq 0 ]; then
             echo "Successfully reached $URL"
             success=0  # Indicate success

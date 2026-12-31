@@ -48,6 +48,64 @@ We recommend adding the version of the SSM Parameter Secret String to the end of
 
 Direct access to the EC2 instance for maintenance and customizations is possible through AWS Systems Manager Agent which is running as a service on the instance. For access, locate the EC2 instance in the AWS console dashboard, select it and click the "Connect" button, selecting the "Session Manager" option.
 
+## Rotating the Jibri passwords after upgrading to 4.5.0
+
+Before 4.5.0, a stack with recording enabled (`ENABLE_RECORDING=1`) wrote Jibri's two XMPP passwords, `JIBRI_XMPP_PASSWORD` and `JIBRI_RECORDER_PASSWORD`, to the Jibri container log in the stack's CloudWatch application log group and to Jibri's log files in the assets bucket. 4.5.0 stops this. If you ran recording on an earlier version, upgrade to 4.5.1 or later first (recording does not work on 4.5.0 itself), then rotate the two passwords and remove the old logs as described below. Stacks that never enabled recording didn't write these passwords to any log and need none of this.
+
+These accounts can only be reached from inside the instance: the load balancers don't expose XMPP. Rotating them still matters, because anyone who can read the log group or the bucket could read them.
+
+**Where the passwords live.** The instance's credentials are JSON keys in one Secrets Manager secret: the secret you passed as `JitsiArn`, or the one the stack created, named `<stack name>/jitsi/secret`. At boot the instance runs `/root/check-secrets.py`, which generates a random value for any of its keys that are missing and saves it back to the secret. The boot script then writes the values into `/root/jitsi-docker-jitsi-meet/.env`. The Jibri container builds its XMPP login config from `.env` every time it starts, so it holds no password files of its own. Prosody, however, stores the `jibri` and `recorder` accounts in its data directory under `jitsi-meet-cfg/storage/prosody/` in the assets bucket, and that data survives instance replacement. When Prosody starts, it creates any account that is missing but leaves an existing account's password as it is. So changing the secret alone is not enough: you also have to delete the two Prosody accounts so they are created again with the new passwords.
+
+**Rotate the passwords** (recording is unavailable from step 2 until step 3 finishes):
+
+1. In the Secrets Manager console, open the secret, choose **Retrieve secret value**, then **Edit**. Delete the `JIBRI_XMPP_PASSWORD` and `JIBRI_RECORDER_PASSWORD` rows and save. Leave the other keys alone. The next instance to boot generates new values for these two keys.
+2. Connect to the running instance with Session Manager and delete the two Prosody accounts:
+
+    ```
+    sudo -i
+    cd /root/jitsi-docker-jitsi-meet
+    docker compose exec prosody prosodyctl --config /run/prosody/config/prosody.cfg.lua shell user delete jibri@auth.meet.jitsi
+    docker compose exec prosody prosodyctl --config /run/prosody/config/prosody.cfg.lua shell user delete recorder@hidden.meet.jitsi
+    ```
+
+    These are the default account names. If your custom `.env` parameter sets `JIBRI_XMPP_USER`, `JIBRI_RECORDER_USER`, `XMPP_AUTH_DOMAIN` or `XMPP_HIDDEN_DOMAIN`, use your values instead.
+3. Replace the instance right away: update the stack with the same template and parameters, except for a new value in `AsgReprovisionString` (any string that differs from the current one). The new instance generates the two passwords, writes them to `.env`, and Prosody creates the `jibri` and `recorder` accounts with them on its first start.
+4. Check the result. In the application log group, the new instance's `<instance id>-prosody` stream should show `Jibri user registered successfully` and `Jibri recorder user registered successfully`. (`User exists` lines for the other accounts, such as focus and jvb, are normal.) If it shows `Jibri user registration output` or `Jibri recorder user registration output` instead, that account already existed and kept its old password: repeat steps 2 and 3. Then start a test recording. (On 4.5.0 itself every recording fails for an unrelated reason, fixed in 4.5.1, so on 4.5.0 check the Prosody lines and that Jibri is idle: `docker compose -f docker-compose.yml -f jibri.yml exec jibri curl -s localhost:2222/jibri/api/v1.0/health` shows `"busyStatus":"IDLE"` and `"healthStatus":"HEALTHY"`.)
+
+If the stack update fails and rolls back, the old instance keeps running with the old passwords in its `.env`, and recording stays broken until Prosody recreates the accounts with those passwords. The replacement instance may already have created the accounts with its new passwords before the rollback, and Prosody's admin shell on the old instance can stop responding (`Unable to connect to server`) until Prosody restarts, because both instances share its data directory in the assets bucket. On the old instance:
+
+```
+sudo -i
+cd /root/jitsi-docker-jitsi-meet
+docker compose restart prosody
+```
+
+Then check the old instance's `<instance id>-prosody` stream as in step 4. If it shows `Jibri user registration output` or `Jibri recorder user registration output` after the restart, run the two `user delete` commands from step 2 and `docker compose restart prosody` again. Once recording works again, start over from step 1.
+
+**Remove the leaked logs.** Once the passwords are rotated, the old values no longer work, but you should still delete the logs that hold them:
+
+* CloudWatch Logs: the application log group is the stack's `AsgAppLogGroup` resource. It keeps events for 2 years and is retained when a stack is deleted. Each instance writes Jibri output to a stream named `<instance id>-jibri`. Delete those streams for every instance that ran a version before 4.5.0 with recording enabled (deleting a stream is the only way to remove its events). Don't delete the current instance's stream, because Jibri is still writing to it.
+
+    ```
+    LOG_GROUP=$(aws cloudformation describe-stack-resource --stack-name <stack name> \
+        --logical-resource-id AsgAppLogGroup --query StackResourceDetail.PhysicalResourceId --output text)
+    aws logs describe-log-streams --log-group-name "$LOG_GROUP" \
+        --query "logStreams[?ends_with(logStreamName, '-jibri')].logStreamName" --output text
+    aws logs delete-log-stream --log-group-name "$LOG_GROUP" --log-stream-name <instance id>-jibri
+    ```
+
+* Assets bucket: Jibri's log files are at `jitsi-meet-cfg/jibri/logs/` (versions 4.0.0 to 4.2.0) and `jitsi-meet-cfg/storage/jibri/logs/` (4.3.0 and later). The first prefix is no longer written to, so you can delete all of it. In the second, Jibri rotates its main log each time it starts, so after step 3 the running Jibri writes only to `log.0.txt`, and `log.1.txt` to `log.9.txt` hold the older output:
+
+    ```
+    aws s3 rm s3://<assets bucket>/jitsi-meet-cfg/jibri/logs/ --recursive
+    aws s3 rm s3://<assets bucket>/jitsi-meet-cfg/storage/jibri/logs/ --recursive \
+        --exclude '*' --include 'log.*.txt' --exclude 'log.0.txt'
+    ```
+
+    The bucket the stack creates has versioning off. If you supplied your own bucket through `AssetsBucketName` and it has versioning on, also delete the noncurrent versions of these objects.
+
+If you export or subscribe this log group to another destination (S3 exports, subscription filters, a SIEM), remove the Jibri events there as well.
+
 ## Jitsi Stack Infrastructure
 
 ![Topology Diagram](https://ordinaryexperts.com/img/products/jitsi-pattern/oe_jitsi_patterns_topology_diagram.png)
